@@ -1,0 +1,16 @@
+slack-bolt==1.20.1
+requests==2.32.5
+agno==2.3.21
+ddgs==9.10.0
+httpx==0.28.1
+ollama==0.6.1
+readability-lxml==0.8.1
+markdownify==0.13.1
+langchain==1.2.0
+langchain-ollama==1.0.1
+langchain-community==0.4.1
+langchain-classic==1.0.1
+faiss-gpu-cu12==1.13.2
+pylatexenc==2.10
+rank-bm25==0.2.2
+Pillow==10.4.0

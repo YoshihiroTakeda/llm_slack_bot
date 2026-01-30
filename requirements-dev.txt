@@ -1,0 +1,23 @@
+# Development dependencies for slack_bot
+# Include all production dependencies from requirements.txt
+-r requirements.txt
+
+# Testing
+pytest==7.4.3
+pytest-mock==3.12.0
+pytest-cov==4.1.0
+pytest-xdist==3.5.0
+
+# Code quality
+black==23.12.1
+flake8==6.1.0
+mypy==1.7.1
+pylint==3.0.3
+
+# Documentation
+sphinx==7.2.6
+sphinx-rtd-theme==2.0.0
+
+# Development utilities
+ipython==8.18.1
+ipdb==0.13.13

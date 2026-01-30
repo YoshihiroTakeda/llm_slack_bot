@@ -1,0 +1,50 @@
+version: '3.9'
+
+services:
+  slack-bot:
+    build: .
+    environment:
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}
+      SLACK_APP_TOKEN: ${SLACK_APP_TOKEN}
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: qwen3-vl:30b-a3b-thinking-q8_0
+      OLLAMA_EMBEDDING_MODEL: qwen3-embedding:0.6b
+      ARXIV_SUMMARY_CHANNELS: ${ARXIV_SUMMARY_CHANNELS}
+    volumes:
+      - ./:/app
+    depends_on:
+      - ollama
+
+  slack-bot-test:
+    build: .
+    container_name: slack-bot-test
+    working_dir: /app
+    environment:
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:-test-token}
+      SLACK_APP_TOKEN: ${SLACK_APP_TOKEN:-test-token}
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-gpt-oss:20b}
+    command: sh -c "pip install -q -r requirements-dev.txt && pytest test/ -v --tb=short"
+    depends_on:
+      - ollama
+    volumes:
+      - ./:/app
+    profiles:
+      - test
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    ports:
+      - 11434:11434
+    environment:
+      - OLLAMA_NUM_CTX=8192 
+      - OLLAMA_FLASH_ATTENTION=1
+      - OLLAMA_NUM_PARALLEL=32
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
