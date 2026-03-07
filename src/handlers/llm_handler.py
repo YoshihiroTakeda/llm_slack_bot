@@ -269,7 +269,7 @@ def ask_ollama(
     user_prompt: Optional[str] = None,
     *,
     images: Optional[List[str]] = None,
-    timeout: int = 300,
+    timeout: int = 900,
 ) -> str:
     """Query Ollama/LangChain agent with system and user prompts.
     
@@ -277,7 +277,7 @@ def ask_ollama(
         system_prompt: System instruction and context
         user_prompt: User query
         images: List of image data URLs for vision models
-        timeout: Timeout in seconds (default: 300s)
+        timeout: Timeout in seconds (default: 900s)
         
     Returns:
         LLM response text

@@ -610,7 +610,7 @@ def _execute_request(ctx: LLMRequestContext, *, say, client, logger) -> None:
         reply = asyncio.run(
             asyncio.wait_for(
                 _stream_reply(),
-                timeout=300,
+                timeout=900,
             )
         )
     except LLMTimeoutError as e:
