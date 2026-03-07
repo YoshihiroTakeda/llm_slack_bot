@@ -62,8 +62,9 @@ kototoiはDMでの会話が可能です。threadを作成するとそのthread�
 
 ## Ollama 連携
 
-- `OLLAMA_BASE_URL` の `/api/generate` を使用します（`stream: false`）。
-- `OLLAMA_MODEL` を使用します。
+- `langchain_ollama.ChatOllama` を `create_agent(...)` 経由で利用します。
+- `OLLAMA_MODEL` を使用し、tool calling（`web_search` / `arxiv_rag_answer`）を維持したまま `astream(...)` で応答を逐次生成します。
+- Slack への返信は `chat_stream` / `chat.startStream` 系を優先し、利用できない場合は同一メッセージの逐次更新にフォールバックします。
 
 翻訳は `translate_with_ollama()`、通常の応答は `ask_ollama()` が担当します。
 
@@ -78,6 +79,7 @@ kototoiはDMでの会話が可能です。threadを作成するとそのthread�
 
 - `OLLAMA_BASE_URL`（デフォルト: `http://ollama:11434`）
 - `OLLAMA_MODEL`（デフォルト: `gpt-oss:20b`）
+- `OLLAMA_TRANSLATION_MODEL`（デフォルト: `OLLAMA_MODEL`。翻訳専用に軽量・非thinkingモデルを推奨）
 
 ## 推奨 Slack 権限（目安）
 
@@ -197,6 +199,7 @@ docker-compose -f docker-compose.test.yml run --rm slack-bot-test
 - `extract_arxiv_ids(text)` / `fetch_arxiv_meta(arxiv_id)` / `build_arxiv_context(user_text, add_abstract=False, max_papers=2)`: arXiv ID 抽出、メタデータ取得（TTL 6時間でメモリキャッシュ）、コンテキストフォーマット
 - `apply_default_user_message(text)`: 空/リンクのみの場合、既定メッセージ（「こんにちは」または arXiv サマリ指示）を適用
 - `build_llm_prompt_parts(system_preamble, user_message, arxiv_ctx="", thread_ctx="", has_images=False)`: システムプロンプトとユーザープロンプト部分を構築
-- `ask_ollama(system_prompt, user_prompt=None, images=None)`: Ollama/LangChain エージェントをシステム/ユーザープロンプトとオプションのビジョンイメージで呼びだし
+- `ask_ollama(system_prompt, user_prompt=None, images=None)`: ストリーム応答を集約して最終テキストを返す互換ラッパー
+- `ask_ollama_stream(system_prompt, user_prompt=None, images=None)`: tool calling 対応の LangChain agent を `astream(...)` で逐次実行
 - `prepare_image_payload(messages)` / `message_has_image_files(event)`: ビジョンモデル用に画像データ URL を抽出・準備
 

@@ -1,13 +1,17 @@
 """Tests for tools module (arxiv and web search functionality)."""
 
+import io
+import tarfile
 import pytest
 from unittest.mock import Mock, patch, MagicMock
 
 from src.core.tools import (
     resolve_arxiv_id,
     _html_to_text_llm_friendly,
+    extract_main_tex_text,
     fetch_arxiv_html,
     html_to_text,
+    arxiv_rag_answer,
     ARXIV_ID_RE,
 )
 
@@ -192,3 +196,58 @@ class TestArxivIdRegex:
         m = ARXIV_ID_RE.search("https://arxiv.org/abs/2410.10169v3")
         assert m is not None
         assert "2410.10169" in m.group("id")
+
+
+class TestExtractMainTexText:
+    """Regression tests for LaTeX tarball extraction."""
+
+    @staticmethod
+    def _make_tarball(file_name: str, content: str) -> bytes:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            data = content.encode("utf-8")
+            info = tarfile.TarInfo(name=file_name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+        return buf.getvalue()
+
+    def test_extract_main_tex_text_handles_malformed_href(self):
+        tar_bytes = self._make_tarball(
+            "main.tex",
+            r"""
+            \documentclass{article}
+            \begin{document}
+            Broken href: \href{https://example.com}
+            \section{Intro}
+            Hello world
+            \end{document}
+            """,
+        )
+
+        text, meta = extract_main_tex_text(tar_bytes)
+
+        assert "Hello world" in text
+        assert "https://example.com" in text
+        assert meta["picked_main_tex"] == "main.tex"
+        assert meta["converter"] in {"pylatexenc", "regex-fallback"}
+
+
+class TestArxivRagAnswer:
+    """Tool error handling tests."""
+
+    @patch("src.core.tools.resolve_arxiv_id", return_value="2410.10169")
+    @patch("src.core.tools.fetch_arxiv_html", return_value=None)
+    @patch("src.core.tools.fetch_arxiv_source_tar", return_value=b"tar")
+    @patch("src.core.tools.extract_main_tex_text", side_effect=RuntimeError("boom"))
+    def test_arxiv_rag_answer_returns_error_on_unexpected_exception(
+        self,
+        mock_extract,
+        mock_tar,
+        mock_html,
+        mock_resolve,
+    ):
+        result = arxiv_rag_answer.invoke({
+            "query": "question",
+            "arxiv_url_or_id": "2410.10169",
+        })
+        assert result == "Error: boom"

@@ -40,6 +40,60 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _SCRIPT_STYLE_RE = re.compile(r"<(script|style|noscript|svg|canvas)(.|\n)*?</\\1>", re.IGNORECASE)
 _COMMENTS_RE = re.compile(r"<!--(.|\n)*?-->")
 _WHITESPACE_RE = re.compile(r"[ \t\f\v]+")
+_LATEX_COMMENT_RE = re.compile(r"(?<!\\)%.*$")
+_LATEX_COMMAND_RE = re.compile(r"\\[a-zA-Z@]+\*?(?:\[[^\]]*\])?")
+
+
+def _sanitize_problematic_latex(tex: str) -> str:
+    """Normalize malformed LaTeX patterns that commonly crash pylatexenc."""
+    sanitized = tex or ""
+
+    # Some arXiv sources contain malformed \href with only one argument.
+    # pylatexenc expects two arguments and can raise IndexError while expanding it.
+    sanitized = re.sub(
+        r"\\href\s*\{([^{}]+)\}(?!\s*\{)",
+        r"\\url{\1}",
+        sanitized,
+    )
+    return sanitized
+
+
+def _fallback_latex_to_text(tex: str) -> str:
+    """Best-effort LaTeX to text conversion used when pylatexenc fails."""
+    text = tex or ""
+    text = _LATEX_COMMENT_RE.sub("", text)
+    text = re.sub(r"\\href\s*\{([^{}]+)\}\s*\{([^{}]+)\}", r"\2 <\1>", text)
+    text = re.sub(r"\\url\s*\{([^{}]+)\}", r"\1", text)
+    text = re.sub(r"\\(?:label|ref|eqref|cite|citep|citet|footnote)\s*\{([^{}]*)\}", r"\1", text)
+    text = re.sub(r"\\(?:begin|end)\s*\{[^{}]*\}", "\n", text)
+
+    for _ in range(3):
+        updated = re.sub(r"\\[a-zA-Z@]+\*?(?:\[[^\]]*\])?\s*\{([^{}]*)\}", r"\1", text)
+        if updated == text:
+            break
+        text = updated
+
+    text = _LATEX_COMMAND_RE.sub(" ", text)
+    text = text.replace("{", "").replace("}", "")
+    text = text.replace("~", " ")
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    text = _WHITESPACE_RE.sub(" ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    text = text.strip()
+
+    if len(text) > MAX_TEXT_CHARS:
+        text = text[:MAX_TEXT_CHARS] + "\n\n[...truncated...]"
+
+    return text
+
+
+def _latex_to_text_with_fallback(tex: str) -> Tuple[str, str]:
+    """Convert LaTeX to text, falling back to a regex-based extractor on parser errors."""
+    sanitized = _sanitize_problematic_latex(tex)
+    try:
+        return LatexNodes2Text().latex_to_text(sanitized), "pylatexenc"
+    except Exception:
+        return _fallback_latex_to_text(sanitized), "regex-fallback"
 
 
 def _html_to_text_llm_friendly(html: str, url: str = "") -> str:
@@ -307,14 +361,14 @@ def extract_main_tex_text(tar_bytes: bytes) -> Tuple[str, Dict]:
     assert f is not None
     tex = f.read().decode("utf-8", errors="ignore")
 
-    # ざっくり LaTeX -> text（数式は残骸になることがあるので後で工夫可）
-    text = LatexNodes2Text().latex_to_text(tex)
+    # ざっくり LaTeX -> text。pylatexenc が壊れたソースで落ちる場合はフォールバックする。
+    text, converter = _latex_to_text_with_fallback(tex)
 
     meta = {
         "picked_main_tex": best.name,
         "num_tex_files": len(tex_files),
         "length": len(text),
-        "converter": "pylatexenc",
+        "converter": converter,
     }
     return text, meta
 
@@ -496,6 +550,8 @@ def arxiv_rag_answer(query: str, arxiv_url_or_id: str) -> str:
         context = "\n\n".join(context_blocks)
         return context
     except ValueError as e:
+        return f"Error: {str(e)}"
+    except Exception as e:
         return f"Error: {str(e)}"
 
 if __name__ == "__main__":

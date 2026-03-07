@@ -11,6 +11,13 @@ SLACK_APP_TOKEN = os.getenv("SLACK_APP_TOKEN", "")
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gpt-oss:20b")
 OLLAMA_EMBEDDING_MODEL = os.getenv("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text:latest")
+OLLAMA_TRANSLATION_MODEL = os.getenv("OLLAMA_TRANSLATION_MODEL", OLLAMA_MODEL)
+OLLAMA_TRANSLATION_THINK = os.getenv("OLLAMA_TRANSLATION_THINK", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 
 # Image handling limits (vision models only)
 MAX_INLINE_IMAGES = 3

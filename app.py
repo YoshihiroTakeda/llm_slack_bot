@@ -1,5 +1,6 @@
 """Slack bot for astronomy assistance with arXiv integration."""
 
+import asyncio
 from dataclasses import dataclass, field
 import json
 
@@ -19,6 +20,7 @@ from src.config import (
 from src.utils.message_utils import (
     strip_mentions,
     translate_with_ollama,
+    translate_with_ollama_stream,
     fetch_message_text,
     fetch_thread_messages,
     apply_default_user_message,
@@ -31,7 +33,7 @@ from src.handlers.arxiv_handler import (
 )
 from src.handlers.image_handler import prepare_image_payload, message_has_image_files
 from src.utils.prompt_builder import build_llm_prompt_parts
-from src.handlers.llm_handler import ask_ollama, LLMTimeoutError, send_timeout_message
+from src.handlers.llm_handler import ask_ollama_stream, LLMTimeoutError, send_timeout_message
 
 # Initialize Slack app only if token is available
 # This allows importing the module for testing without valid credentials
@@ -51,6 +53,161 @@ class LLMRequestContext:
     user_prompt: str
     images: list[str] = field(default_factory=list)
     reply_broadcast: bool = False
+    mirror_to_channel: bool = False
+
+
+class _SlackReplyStream:
+    """Small adapter for Slack streaming replies with a chat.update fallback."""
+
+    def __init__(
+        self,
+        client,
+        *,
+        channel: str,
+        thread_ts: str | None,
+        initial_text: str,
+        recipient_user_id: str | None,
+        recipient_team_id: str | None,
+        reply_broadcast: bool,
+    ) -> None:
+        self.client = client
+        self.channel = channel
+        self.thread_ts = thread_ts
+        self.reply_broadcast = reply_broadcast
+        self._stream = None
+        self._stream_ts: str | None = None
+        self._full_text = initial_text
+        self._pending_text = ""
+        self._update_threshold = 240
+        self._mode = "message_update"
+
+        is_dm = channel.startswith("D")
+        can_use_native_stream = (
+            thread_ts is not None
+            and
+            not reply_broadcast
+            and (
+                is_dm or (recipient_user_id is not None and recipient_team_id is not None)
+            )
+        )
+
+        if can_use_native_stream and hasattr(client, "chat_stream"):
+            try:
+                stream_kwargs = {
+                    "channel": channel,
+                    "thread_ts": thread_ts,
+                    "buffer_size": 256,
+                }
+                if not is_dm:
+                    stream_kwargs["recipient_user_id"] = recipient_user_id
+                    stream_kwargs["recipient_team_id"] = recipient_team_id
+                self._stream = client.chat_stream(**stream_kwargs)
+                self._mode = "chat_stream"
+                self._stream.append(markdown_text=initial_text)
+                return
+            except Exception:
+                self._stream = None
+                self._mode = "message_update"
+
+        if can_use_native_stream and hasattr(client, "chat_startStream"):
+            try:
+                start_kwargs = {
+                    "channel": channel,
+                    "thread_ts": thread_ts,
+                }
+                if not is_dm:
+                    start_kwargs["recipient_user_id"] = recipient_user_id
+                    start_kwargs["recipient_team_id"] = recipient_team_id
+                response = client.chat_startStream(**start_kwargs)
+                self._stream_ts = response.get("ts")
+                if self._stream_ts:
+                    self._mode = "api_stream"
+                    client.chat_appendStream(
+                        channel=channel,
+                        ts=self._stream_ts,
+                        markdown_text=initial_text,
+                    )
+                    return
+            except Exception:
+                self._stream_ts = None
+                self._mode = "message_update"
+
+        post_kwargs = {
+            "channel": channel,
+            "text": initial_text,
+        }
+        if thread_ts:
+            post_kwargs["thread_ts"] = thread_ts
+        response = client.chat_postMessage(**post_kwargs)
+        self._stream_ts = response.get("ts")
+
+    def append(self, text: str) -> None:
+        """Append streamed text."""
+        if not text:
+            return
+
+        if self._mode == "chat_stream" and self._stream is not None:
+            self._stream.append(markdown_text=text)
+            self._full_text += text
+            return
+
+        if self._mode == "api_stream" and self._stream_ts:
+            self.client.chat_appendStream(
+                channel=self.channel,
+                ts=self._stream_ts,
+                markdown_text=text,
+            )
+            self._full_text += text
+            return
+
+        self._full_text += text
+        self._pending_text += text
+        if len(self._pending_text) >= self._update_threshold or "\n" in self._pending_text:
+            self._flush_update()
+
+    def stop(self) -> None:
+        """Finalize the stream."""
+        if self._mode == "chat_stream" and self._stream is not None:
+            response = self._stream.stop()
+            if not self._stream_ts and response is not None:
+                self._stream_ts = response.get("ts")
+            self._broadcast_reply()
+            return
+
+        if self._mode == "api_stream" and self._stream_ts:
+            response = self.client.chat_stopStream(channel=self.channel, ts=self._stream_ts)
+            if response is not None and response.get("ts"):
+                self._stream_ts = response.get("ts")
+            self._broadcast_reply()
+            return
+
+        self._flush_update(force=True)
+        self._broadcast_reply()
+
+    def _flush_update(self, *, force: bool = False) -> None:
+        """Flush buffered text when using chat.update fallback."""
+        if not self._stream_ts:
+            return
+        if not force and not self._pending_text:
+            return
+
+        self.client.chat_update(
+            channel=self.channel,
+            ts=self._stream_ts,
+            text=self._full_text,
+        )
+        self._pending_text = ""
+
+    def _broadcast_reply(self) -> None:
+        """Broadcast an existing thread reply after content is finalized."""
+        if not self.reply_broadcast or not self._stream_ts:
+            return
+
+        self.client.chat_update(
+            channel=self.channel,
+            ts=self._stream_ts,
+            reply_broadcast=True,
+        )
 
 
 
@@ -128,6 +285,15 @@ def _get_bot_user_id(client) -> str | None:
     try:
         auth = client.auth_test()
         return auth.get("user_id")
+    except Exception:
+        return None
+
+
+def _get_bot_team_id(client) -> str | None:
+    """Get bot team ID if available."""
+    try:
+        auth = client.auth_test()
+        return auth.get("team_id")
     except Exception:
         return None
 
@@ -228,6 +394,7 @@ def _build_app_mention_request(event: dict, *, client, logger) -> LLMRequestCont
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         images=images,
+        reply_broadcast=is_only_arxiv,
     )
 
 
@@ -282,7 +449,8 @@ def _build_dm_request(event: dict, *, client, logger) -> LLMRequestContext | Non
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             images=images,
-            reply_broadcast=is_only_arxiv,
+            reply_broadcast=False,
+            mirror_to_channel=False,
         )
 
     arxiv_ctx = build_arxiv_context(text, add_abstract=is_only_arxiv) if text else ""
@@ -304,7 +472,8 @@ def _build_dm_request(event: dict, *, client, logger) -> LLMRequestContext | Non
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         images=images,
-        reply_broadcast=is_only_arxiv,
+        reply_broadcast=False,
+        mirror_to_channel=False,
     )
 
 
@@ -396,6 +565,7 @@ def _set_loading_status(client, channel: str, thread_ts: str | None, status: str
 def _execute_request(ctx: LLMRequestContext, *, say, client, logger) -> None:
     """Run LLM request and handle reply / timeout posting."""
     status_thread_ts = ctx.reply_thread_ts or ctx.source_ts
+    reply_stream: _SlackReplyStream | None = None
 
     # 開始時に loading state を出す
     _set_loading_status(
@@ -406,7 +576,39 @@ def _execute_request(ctx: LLMRequestContext, *, say, client, logger) -> None:
     )
 
     try:
-        reply = ask_ollama(ctx.system_prompt, ctx.user_prompt, images=ctx.images)
+        async def _stream_reply() -> str:
+            nonlocal reply_stream
+            collected_chunks: list[str] = []
+            recipient_team_id = _get_bot_team_id(client)
+
+            async for chunk in ask_ollama_stream(
+                ctx.system_prompt,
+                ctx.user_prompt,
+                images=ctx.images,
+            ):
+                collected_chunks.append(chunk)
+
+                if reply_stream is None:
+                    reply_stream = _SlackReplyStream(
+                        client,
+                        channel=ctx.channel,
+                        thread_ts=ctx.reply_thread_ts,
+                        initial_text=chunk,
+                        recipient_user_id=ctx.user,
+                        recipient_team_id=recipient_team_id,
+                        reply_broadcast=ctx.reply_broadcast,
+                    )
+                else:
+                    reply_stream.append(chunk)
+
+            return "".join(collected_chunks) or "no result"
+
+        reply = asyncio.run(
+            asyncio.wait_for(
+                _stream_reply(),
+                timeout=300,
+            )
+        )
     except LLMTimeoutError as e:
         logger.warning("LLM timeout in %s: %s", ctx.kind, e)
 
@@ -426,8 +628,38 @@ def _execute_request(ctx: LLMRequestContext, *, say, client, logger) -> None:
             retry_payload=_build_retry_payload_from_context(ctx),
         )
         return
+    except asyncio.TimeoutError as e:
+        logger.warning("LLM timeout in %s: %s", ctx.kind, e)
+
+        if reply_stream is not None:
+            try:
+                reply_stream.stop()
+            except Exception:
+                pass
+
+        _set_loading_status(
+            client,
+            channel=ctx.channel,
+            thread_ts=status_thread_ts,
+            status="",
+        )
+
+        send_timeout_message(
+            client,
+            ctx.channel,
+            ctx.user,
+            logger,
+            retry_payload=_build_retry_payload_from_context(ctx),
+        )
+        return
     except Exception as e:
         logger.exception("failed to process %s: %s", ctx.kind, e)
+
+        if reply_stream is not None:
+            try:
+                reply_stream.stop()
+            except Exception:
+                pass
 
         # 例外時も明示的に消す
         _set_loading_status(
@@ -444,8 +676,17 @@ def _execute_request(ctx: LLMRequestContext, *, say, client, logger) -> None:
     if ctx.reply_broadcast:
         post_kwargs["reply_broadcast"] = True
 
+    def _mirror_reply_if_needed(text: str) -> None:
+        if not ctx.mirror_to_channel:
+            return
+        client.chat_postMessage(channel=ctx.channel, text=text)
+
     try:
-        say(reply, **post_kwargs)
+        if reply_stream is None:
+            say(reply, **post_kwargs)
+        else:
+            reply_stream.stop()
+        _mirror_reply_if_needed(reply)
         # 通常は返信投稿で自動クリアされる
     except Exception as e:
         logger.exception("failed to post %s reply: %s", ctx.kind, e)
@@ -491,6 +732,8 @@ def on_reaction_added(body, client, logger):
         return
 
     thread_ts = _resolve_reaction_thread_ts(client, channel, ts)
+    reactor_user = event.get("user")
+    recipient_team_id = _get_bot_team_id(client)
 
     # Show loading status
     _set_loading_status(client, channel=channel, thread_ts=thread_ts, status="Thinking...")
@@ -510,14 +753,37 @@ def on_reaction_added(body, client, logger):
             _set_loading_status(client, channel=channel, thread_ts=thread_ts, status="")
             return
 
-        # Translate and post as thread reply
-        translated = translate_with_ollama(text, target_language)
+        reply_prefix = f":flag-{cc}: ({target_language})\n"
+        reply_suffix = "\n\n_(auto-translation by Ollama)_"
+        reply_stream = None
+        translated_chunks: list[str] = []
 
-        client.chat_postMessage(
-            channel=channel,
-            thread_ts=thread_ts,
-            text=f":flag-{cc}: ({target_language})\n{translated}\n\n_(auto-translation by Ollama)_",
-        )
+        for chunk in translate_with_ollama_stream(text, target_language):
+            translated_chunks.append(chunk)
+
+            if reply_stream is None:
+                reply_stream = _SlackReplyStream(
+                    client,
+                    channel=channel,
+                    thread_ts=thread_ts,
+                    initial_text=f"{reply_prefix}{chunk}",
+                    recipient_user_id=reactor_user,
+                    recipient_team_id=recipient_team_id,
+                    reply_broadcast=False,
+                )
+            else:
+                reply_stream.append(chunk)
+
+        if reply_stream is None:
+            translated = translate_with_ollama(text, target_language)
+            client.chat_postMessage(
+                channel=channel,
+                thread_ts=thread_ts,
+                text=f"{reply_prefix}{translated}{reply_suffix}",
+            )
+        else:
+            reply_stream.append(reply_suffix)
+            reply_stream.stop()
     except Exception as e:
         logger.exception("failed to process reaction translation: %s", e)
         _set_loading_status(client, channel=channel, thread_ts=thread_ts, status="")

@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from src.utils.message_utils import (
     strip_mentions,
     translate_with_ollama,
+    translate_with_ollama_stream,
     fetch_message_text,
     fetch_thread_messages,
     apply_default_user_message,
@@ -183,30 +184,44 @@ class TestTranslateWithOllama:
     """Test translation with Ollama."""
 
     @patch('src.utils.message_utils.requests.post')
-    def test_translate_with_ollama_calls_api(self, mock_post):
-        """Test that translation API is called."""
+    def test_translate_with_ollama_stream_yields_chunks(self, mock_post):
+        """Test that streaming translation yields Ollama chunks."""
         mock_response = Mock()
-        mock_response.json.return_value = {"response": "これは翻訳です"}
+        mock_response.iter_lines.return_value = [
+            '{"response":"これは","done":false}',
+            '{"response":"翻訳です","done":false}',
+            '{"response":"","done":true}',
+        ]
         mock_post.return_value = mock_response
 
-        result = translate_with_ollama("Hello world", "Japanese")
-        assert result == "これは翻訳です"
+        result = list(translate_with_ollama_stream("Hello world", "Japanese"))
+
+        assert result == ["これは", "翻訳です"]
         mock_post.assert_called_once()
+        request_payload = mock_post.call_args.kwargs["json"]
+        assert request_payload["stream"] is True
+        assert request_payload["temperature"] == 0.1
+        assert request_payload["think"] is False
 
-    @patch('src.utils.message_utils.requests.post')
-    def test_translate_with_ollama_handles_empty_response(self, mock_post):
+    def test_translate_with_ollama_calls_api(self):
+        """Test that translation API is called."""
+        with patch(
+            'src.utils.message_utils.translate_with_ollama_stream',
+            return_value=iter(["これは", "翻訳です"]),
+        ):
+            result = translate_with_ollama("Hello world", "Japanese")
+
+        assert result == "これは翻訳です"
+
+    def test_translate_with_ollama_handles_empty_response(self):
         """Test handling of empty response."""
-        mock_response = Mock()
-        mock_response.json.return_value = {"response": ""}
-        mock_post.return_value = mock_response
+        with patch('src.utils.message_utils.translate_with_ollama_stream', return_value=iter([])):
+            result = translate_with_ollama("Hello", "Japanese")
 
-        result = translate_with_ollama("Hello", "Japanese")
         assert result == ""
 
-    @patch('src.utils.message_utils.requests.post')
-    def test_translate_with_ollama_raises_on_error(self, mock_post):
+    def test_translate_with_ollama_raises_on_error(self):
         """Test that exceptions are raised on API error."""
-        mock_post.side_effect = Exception("API Error")
-
-        with pytest.raises(Exception):
-            translate_with_ollama("Hello", "Japanese")
+        with patch('src.utils.message_utils.translate_with_ollama_stream', side_effect=Exception("API Error")):
+            with pytest.raises(Exception):
+                translate_with_ollama("Hello", "Japanese")

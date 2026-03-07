@@ -62,8 +62,9 @@ For specific channels, it can return specific responses when conditions are met,
 
 ## Ollama Integration
 
-- Uses `/api/generate` on `OLLAMA_BASE_URL` (`stream: false`).
-- Uses `OLLAMA_MODEL`.
+- Uses `langchain_ollama.ChatOllama` through `create_agent(...)`.
+- Uses `OLLAMA_MODEL`, preserving tool calling (`web_search` / `arxiv_rag_answer`) while generating responses incrementally via `astream(...)`.
+- Streams Slack replies via `chat_stream` / `chat.startStream` when available, with same-message update fallback when streaming APIs are unavailable.
 
 Translation is handled by `translate_with_ollama()`, and general responses by `ask_ollama()`.
 
@@ -78,6 +79,7 @@ Optional:
 
 - `OLLAMA_BASE_URL` (default: `http://ollama:11434`)
 - `OLLAMA_MODEL` (default: `gpt-oss:20b`)
+- `OLLAMA_TRANSLATION_MODEL` (defaults to `OLLAMA_MODEL`; a smaller non-thinking model is recommended for translations)
 
 ## Recommended Slack Permissions (Guide)
 
@@ -199,4 +201,5 @@ docker-compose -f docker-compose.test.yml run --rm slack-bot-test
 - `extract_arxiv_ids(text)` / `fetch_arxiv_meta(arxiv_id)` / `build_arxiv_context(user_text, add_abstract=False, max_papers=2)`: arXiv ID extraction, metadata fetching (in-memory cache with 6-hour TTL), and context formatting
 - `apply_default_user_message(text)`: Apply default message ("こんにちは" or arXiv summary instruction) if empty / link-only
 - `build_llm_prompt_parts(system_preamble, user_message, arxiv_ctx="", thread_ctx="", has_images=False)`: Build system and user prompt parts
-- `ask_ollama(system_prompt, user_prompt=None, images=None)`: Call Ollama/LangChain agent with system/user prompts and optional vision images
+- `ask_ollama(system_prompt, user_prompt=None, images=None)`: Compatibility wrapper that aggregates the streamed response into final text
+- `ask_ollama_stream(system_prompt, user_prompt=None, images=None)`: Run the tool-calling LangChain agent incrementally with `astream(...)`

@@ -1,7 +1,9 @@
 """LLM interaction utilities."""
 
 import asyncio
+import inspect
 import json
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Dict, List, Optional
 
 from langchain_ollama import ChatOllama
@@ -102,6 +104,116 @@ def extract_final_text(result: dict) -> str:
     return "no result"
 
 
+def _build_llm() -> ChatOllama:
+    """Build the configured ChatOllama instance."""
+    return ChatOllama(
+        model=OLLAMA_MODEL,
+        base_url=OLLAMA_BASE_URL,
+        temperature=0.2,
+        top_p=0.95,
+        top_k=20,
+        min_p=0.0,
+        presence_penalty=0.0,
+        repetition_penalty=1.0,
+        validate_model_on_init=False,
+    )
+
+
+def _build_agent(system_prompt: str):
+    """Build LangChain agent with tool-calling enabled."""
+    return create_agent(
+        model=_build_llm(),
+        tools=[web_search, arxiv_rag_answer],
+        system_prompt=system_prompt,
+    )
+
+
+def _build_user_message(
+    user_prompt: Optional[str] = None,
+    *,
+    images: Optional[List[str]] = None,
+) -> dict[str, Any]:
+    """Build a user message payload with optional multimodal content."""
+    content = (user_prompt or "").strip()
+    vision_enabled = bool(images) and _is_vision_model(OLLAMA_MODEL)
+
+    if vision_enabled and images:
+        parts = [{"type": "text", "text": content}]
+        for data_url in images:
+            parts.append({"type": "image_url", "image_url": {"url": data_url}})
+        return {"role": "user", "content": parts}
+
+    return {"role": "user", "content": content}
+
+
+def _extract_stream_text(token: Any, metadata: Optional[Dict[str, Any]] = None) -> str:
+    """Extract assistant text from a streamed agent token.
+
+    Only final assistant-model text is returned; tool execution updates are ignored.
+    """
+    if metadata and metadata.get("langgraph_node") != "model":
+        return ""
+
+    text = getattr(token, "text", None)
+    if isinstance(text, str) and text:
+        return text
+
+    content_blocks = getattr(token, "content_blocks", None)
+    if isinstance(content_blocks, list):
+        texts = [
+            block.get("text", "")
+            for block in content_blocks
+            if isinstance(block, dict) and block.get("type") == "text" and block.get("text")
+        ]
+        if texts:
+            return "".join(texts)
+
+    content = getattr(token, "content", None)
+    if isinstance(content, str) and content:
+        return content
+
+    return ""
+
+
+async def ask_ollama_stream(
+    system_prompt: str,
+    user_prompt: Optional[str] = None,
+    *,
+    images: Optional[List[str]] = None,
+) -> AsyncIterator[str]:
+    """Stream assistant text from a LangChain agent while keeping tool calling enabled."""
+    agent = _build_agent(system_prompt)
+    user_msg = _build_user_message(user_prompt, images=images)
+
+    async for token, metadata in agent.astream(
+        {"messages": [user_msg]},
+        stream_mode="messages",
+    ):
+        text = _extract_stream_text(token, metadata)
+        if text:
+            yield text
+
+
+async def collect_ollama_stream(
+    system_prompt: str,
+    user_prompt: Optional[str] = None,
+    *,
+    images: Optional[List[str]] = None,
+    on_chunk: Optional[Callable[[str], None | Awaitable[None]]] = None,
+) -> str:
+    """Collect a streamed agent response, optionally forwarding each chunk."""
+    chunks: list[str] = []
+
+    async for chunk in ask_ollama_stream(system_prompt, user_prompt, images=images):
+        chunks.append(chunk)
+        if on_chunk is not None:
+            maybe_awaitable = on_chunk(chunk)
+            if inspect.isawaitable(maybe_awaitable):
+                await maybe_awaitable
+
+    return "".join(chunks) or "no result"
+
+
 def ask_ollama(
     system_prompt: str,
     user_prompt: Optional[str] = None,
@@ -123,42 +235,14 @@ def ask_ollama(
     Raises:
         LLMTimeoutError: If request times out
     """
-    llm = ChatOllama(
-        model=OLLAMA_MODEL,
-        base_url=OLLAMA_BASE_URL,
-        temperature=0.2,
-        top_p = 0.95,
-        top_k=20, 
-        min_p=0.0, 
-        presence_penalty=0.0, 
-        repetition_penalty=1.0,
-        validate_model_on_init=True,
-    )
-
-    agent = create_agent(
-        model=llm,
-        tools=[web_search, arxiv_rag_answer],
-        system_prompt=system_prompt,
-    )
-
-    # Build user content with optional images
-    content = (user_prompt or "").strip()
-    vision_enabled = bool(images) and _is_vision_model(OLLAMA_MODEL)
-    
-    if vision_enabled and images:
-        # OpenAI-style multimodal payload
-        parts = [{"type": "text", "text": content}]
-        for data_url in images:
-            parts.append({"type": "image_url", "image_url": {"url": data_url}})
-        user_msg = {"role": "user", "content": parts}
-    else:
-        user_msg = {"role": "user", "content": content}
-
     try:
-        # Run with timeout to catch VRAM exhaustion or other hangs
         result = asyncio.run(
             asyncio.wait_for(
-                asyncio.to_thread(agent.invoke, {"messages": [user_msg]}),
+                collect_ollama_stream(
+                    system_prompt,
+                    user_prompt,
+                    images=images,
+                ),
                 timeout=timeout,
             )
         )
@@ -168,4 +252,4 @@ def ask_ollama(
             "This may be due to insufficient VRAM or system resources."
         )
 
-    return extract_final_text(result)
+    return result

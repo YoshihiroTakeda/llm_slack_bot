@@ -1,9 +1,18 @@
 """Utilities for message processing."""
 
-import requests
+import json
+from collections.abc import Iterator
 from typing import List
 
-from src.config import MENTION_RE, OLLAMA_BASE_URL, OLLAMA_MODEL, ARXIV_SUMMARY_DEFAULT_INSTRUCTION
+import requests
+
+from src.config import (
+    MENTION_RE,
+    OLLAMA_BASE_URL,
+    OLLAMA_TRANSLATION_MODEL,
+    OLLAMA_TRANSLATION_THINK,
+    ARXIV_SUMMARY_DEFAULT_INSTRUCTION,
+)
 from src.handlers.arxiv_handler import is_only_arxiv_links
 
 
@@ -12,9 +21,9 @@ def strip_mentions(text: str) -> str:
     return MENTION_RE.sub("", text).strip()
 
 
-def translate_with_ollama(text: str, target_language: str) -> str:
-    """Translate text to target language using Ollama."""
-    prompt = f"""Translate the following Slack message into {target_language}.
+def _build_translation_prompt(text: str, target_language: str) -> str:
+    """Build the translation prompt for Ollama."""
+    return f"""Translate the following Slack message into {target_language}.
 - Keep formatting, URLs, code blocks, and mentions as-is.
 - Output only the translated text.
 - Slack mentions (<@UXXXX>) have been removed and should NOT appear in the output.
@@ -30,13 +39,38 @@ YOU MUST OUTPUT in {target_language}!
 TEXT:
 {text}
 """
-    r = requests.post(
+
+
+def translate_with_ollama_stream(text: str, target_language: str) -> Iterator[str]:
+    """Translate text to target language using Ollama streaming."""
+    prompt = _build_translation_prompt(text, target_language)
+    response = requests.post(
         f"{OLLAMA_BASE_URL}/api/generate",
-        json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False, "temperature": 0.1},
+        json={
+            "model": OLLAMA_TRANSLATION_MODEL,
+            "prompt": prompt,
+            "stream": True,
+            "temperature": 0.1,
+            "think": OLLAMA_TRANSLATION_THINK,
+        },
         timeout=180,
+        stream=True,
     )
-    r.raise_for_status()
-    return (r.json().get("response") or "").strip()
+    response.raise_for_status()
+
+    for raw_line in response.iter_lines(decode_unicode=True):
+        if not raw_line:
+            continue
+
+        payload = json.loads(raw_line)
+        chunk = payload.get("response") or ""
+        if chunk:
+            yield chunk
+
+
+def translate_with_ollama(text: str, target_language: str) -> str:
+    """Translate text to target language using Ollama."""
+    return "".join(translate_with_ollama_stream(text, target_language)).strip()
 
 
 def fetch_message_text(client, channel: str, ts: str) -> str:
