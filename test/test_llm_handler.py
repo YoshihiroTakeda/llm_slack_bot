@@ -4,10 +4,12 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 from src.handlers.llm_handler import (
+    _build_agent,
     _extract_stream_text,
     ask_ollama,
     collect_ollama_stream,
 )
+from src.core.tools import arxiv_rag_answer, open_url_context, web_search
 
 
 class _DummyToken:
@@ -93,3 +95,14 @@ class TestAskOllama:
             result = ask_ollama("system", "user")
 
         assert result == "streamed reply"
+
+
+class TestBuildAgent:
+    """Tests for agent tool registration."""
+
+    @patch("src.handlers.llm_handler.create_agent")
+    def test_build_agent_registers_url_context_tool(self, mock_create_agent):
+        _build_agent("system")
+
+        _, kwargs = mock_create_agent.call_args
+        assert kwargs["tools"] == [web_search, arxiv_rag_answer, open_url_context]

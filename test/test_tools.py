@@ -8,10 +8,13 @@ from unittest.mock import Mock, patch, MagicMock
 from src.core.tools import (
     resolve_arxiv_id,
     _html_to_text_llm_friendly,
+    _extract_first_url,
+    _validate_public_url,
     extract_main_tex_text,
     fetch_arxiv_html,
     html_to_text,
     arxiv_rag_answer,
+    open_url_context,
     ARXIV_ID_RE,
 )
 
@@ -111,6 +114,45 @@ class TestHtmlToTextLlmFriendly:
         assert "Secret" not in text
         assert "Content" in text
         assert "More" in text
+
+
+class TestUrlHelpers:
+    """Tests for generic URL extraction and validation."""
+
+    def test_extract_first_url_from_slack_markup(self):
+        text = "<https://example.com/path?q=1|example>"
+
+        result = _extract_first_url(text)
+
+        assert result == "https://example.com/path?q=1"
+
+    def test_validate_public_url_rejects_localhost(self):
+        with pytest.raises(ValueError, match="Local/private URLs are not allowed"):
+            _validate_public_url("http://localhost:8080/test")
+
+
+class TestOpenUrlContext:
+    """Tests for general URL context fetching tool."""
+
+    @patch("src.core.tools._http_get")
+    def test_open_url_context_returns_page_text(self, mock_get):
+        response = Mock(
+            text="<html><head><title>Example</title></head><body><main><p>Hello page</p></main></body></html>",
+            headers={"content-type": "text/html; charset=utf-8"},
+            url="https://example.com/article",
+        )
+        mock_get.return_value = response
+
+        result = open_url_context.invoke({"url_or_text": "https://example.com/article"})
+
+        assert "URL: https://example.com/article" in result
+        assert "Title: Example" in result
+        assert "Hello page" in result
+
+    def test_open_url_context_rejects_private_url(self):
+        result = open_url_context.invoke({"url_or_text": "http://127.0.0.1/admin"})
+
+        assert result == "Error: Local/private URLs are not allowed."
 
 
 class TestFetchArxivHtml:

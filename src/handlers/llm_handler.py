@@ -10,7 +10,7 @@ from langchain_ollama import ChatOllama
 from langchain.agents import create_agent
 
 from src.config import OLLAMA_BASE_URL, OLLAMA_MODEL
-from src.core.tools import web_search, arxiv_rag_answer
+from src.core.tools import web_search, arxiv_rag_answer, open_url_context
 from src.handlers.image_handler import _is_vision_model
 
 
@@ -123,7 +123,7 @@ def _build_agent(system_prompt: str):
     """Build LangChain agent with tool-calling enabled."""
     return create_agent(
         model=_build_llm(),
-        tools=[web_search, arxiv_rag_answer],
+        tools=[web_search, arxiv_rag_answer, open_url_context],
         system_prompt=system_prompt,
     )
 

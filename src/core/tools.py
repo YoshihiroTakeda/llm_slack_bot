@@ -5,8 +5,10 @@ import io
 import re
 import os
 import tarfile
+import ipaddress
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import urlparse, unquote
 
 import httpx
 from bs4 import BeautifulSoup
@@ -42,6 +44,8 @@ _COMMENTS_RE = re.compile(r"<!--(.|\n)*?-->")
 _WHITESPACE_RE = re.compile(r"[ \t\f\v]+")
 _LATEX_COMMENT_RE = re.compile(r"(?<!\\)%.*$")
 _LATEX_COMMAND_RE = re.compile(r"\\[a-zA-Z@]+\*?(?:\[[^\]]*\])?")
+_URL_RE = re.compile(r'https?://[^\s<>"]+', re.IGNORECASE)
+_SLACK_URL_RE = re.compile(r"<((?:https?://)[^>|]+)(?:\|[^>]+)?>", re.IGNORECASE)
 
 
 def _sanitize_problematic_latex(tex: str) -> str:
@@ -166,6 +170,85 @@ def _html_to_text_llm_friendly(html: str, url: str = "") -> str:
     return text
 
 
+def _extract_first_url(text: str) -> str:
+    """Extract the first HTTP(S) URL from plain text or Slack link markup."""
+    raw = (text or "").strip()
+    if not raw:
+        raise ValueError("URL is required.")
+
+    slack_match = _SLACK_URL_RE.search(raw)
+    if slack_match:
+        return unquote(slack_match.group(1).strip())
+
+    direct_match = _URL_RE.search(raw)
+    if direct_match:
+        return unquote(direct_match.group(0).strip())
+
+    raise ValueError("No HTTP(S) URL found in input.")
+
+
+def _validate_public_url(url: str) -> str:
+    """Allow only public HTTP(S) URLs to avoid local/private network access."""
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in {"http", "https"}:
+        raise ValueError("Only http/https URLs are supported.")
+
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        raise ValueError("URL hostname is missing.")
+
+    if hostname in {"localhost", "127.0.0.1", "::1"} or hostname.endswith(".local"):
+        raise ValueError("Local/private URLs are not allowed.")
+
+    try:
+        ip = ipaddress.ip_address(hostname)
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            raise ValueError("Local/private URLs are not allowed.")
+    except ValueError as exc:
+        if str(exc) == "Local/private URLs are not allowed.":
+            raise
+        # Not an IP literal; treat as hostname.
+
+    return parsed.geturl()
+
+
+def _fetch_url_content(url: str) -> Tuple[str, Dict[str, str]]:
+    """Fetch a URL and convert it into compact LLM-friendly text."""
+    response = _http_get(url)
+    content_type = (response.headers.get("content-type") or "").lower()
+    meta: Dict[str, str] = {
+        "url": str(response.url),
+        "content_type": content_type or "unknown",
+    }
+
+    if "text/plain" in content_type:
+        text = response.text.strip()
+    else:
+        html = response.text
+        text = _html_to_text_llm_friendly(html, str(response.url))
+        try:
+            soup = BeautifulSoup(html, "lxml")
+            title = soup.title.get_text(" ", strip=True) if soup.title else ""
+            if title:
+                meta["title"] = title
+        except Exception:
+            pass
+
+    if not text:
+        raise ValueError("The URL did not contain readable text content.")
+
+    meta["length"] = str(len(text))
+    return text, meta
+
+
 
 @tool
 def web_search(query: str, max_results: int = 5) -> str:
@@ -192,6 +275,38 @@ def web_search(query: str, max_results: int = 5) -> str:
     for i, r in enumerate(results, 1):
         lines.append(f"[{i}] {r['title']}\n{r['url']}\n{r['snippet']}")
     return "\n\n".join(lines)
+
+
+@tool
+def open_url_context(url_or_text: str) -> str:
+    """Open a user-provided HTTP(S) URL and return readable page context for answering.
+
+    Use this when the user message includes a URL and you need the linked page's content
+    as evidence or context. Input may be a raw URL or Slack link markup such as
+    <https://example.com|label>.
+
+    Args:
+        url_or_text: URL string or text containing a single target URL.
+
+    Returns:
+        URL, optional title, content type, and extracted page text.
+    """
+    try:
+        url = _extract_first_url(url_or_text)
+        safe_url = _validate_public_url(url)
+        text, meta = _fetch_url_content(safe_url)
+
+        lines = [f"URL: {meta['url']}"]
+        title = meta.get("title")
+        if title:
+            lines.append(f"Title: {title}")
+        lines.append(f"Content-Type: {meta['content_type']}")
+        lines.append(f"Content-Length: {meta['length']} chars")
+        lines.append("")
+        lines.append(text)
+        return "\n".join(lines)
+    except Exception as e:
+        return f"Error: {str(e)}"
 
 
 
