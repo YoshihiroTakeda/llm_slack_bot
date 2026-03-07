@@ -53,8 +53,8 @@ ARXIV_ID_RE = re.compile(
 # arXiv cache configuration
 ARXIV_TTL_SEC = 6 * 3600
 
-# Thread compression threshold
-THREAD_COMPRESSION_THRESHOLD = 4
+# Thread compression threshold (token-based; approx 3 chars/token for mixed Japanese/English)
+THREAD_COMPRESSION_TOKEN_THRESHOLD = int(os.getenv("THREAD_COMPRESSION_TOKEN_THRESHOLD", "40000"))
 
 # Prompt rules for Slack mrkdwn formatting
 PROMPT_RULES = """Rules:
@@ -83,7 +83,7 @@ APP_MENTION_SYSTEM = (
     "All responses MUST be written using Slack mrkdwn formatting.\n"
     "Use the `web_search` tool when you need up-to-date, niche, or verifiable facts (e.g., recent events, statistics, official docs, product specs, or claims that should be backed by evidence). If the user explicitly asks for sources, always use `web_search`.\n"
     "When you use `web_search`, cite sources by including the URLs you relied on in your final answer (e.g., a short 'Sources:' section with bullet-point URLs). Do not fabricate citations.\n\n"
-    "If the user provides a non-arXiv URL, use the `open_url_context` tool to open the linked page and use its contents as context before answering. If the message is mostly just a URL, first summarize the linked page in the user's language.\n"
+    "If you have to know a content of a non-arXiv URL, use the `open_url_context` tool to open the linked page and use its contents as context before answering. If the message is mostly just a URL, first summarize the linked page in the user's language.\n"
     "Always use the arxiv_rag_answer tool to answer questions about a specific arXiv papers."
     "The query to this tool should be English keywords or specific questions about the paper you want to know more about. "
     "Cite the arXiv ID in your answer when you use this tool.\n"

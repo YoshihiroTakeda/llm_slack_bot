@@ -3,15 +3,26 @@
 import asyncio
 import inspect
 import json
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Dict, List, Optional
 
 from langchain_ollama import ChatOllama
 from langchain.agents import create_agent
 
+try:
+    from ollama import ResponseError as OllamaResponseError
+except ImportError:
+    from ollama._types import ResponseError as OllamaResponseError
+
 from src.config import OLLAMA_BASE_URL, OLLAMA_MODEL
 from src.core.tools import web_search, arxiv_rag_answer, open_url_context
 from src.handlers.image_handler import _is_vision_model
+
+
+logger = logging.getLogger(__name__)
+_OLLAMA_STREAM_RETRY_ATTEMPTS = 2
+_OLLAMA_STREAM_RETRY_DELAY_SEC = 0.5
 
 
 class LLMTimeoutError(Exception):
@@ -175,6 +186,23 @@ def _extract_stream_text(token: Any, metadata: Optional[Dict[str, Any]] = None) 
     return ""
 
 
+def _is_retryable_ollama_stream_error(error: Exception) -> bool:
+    """Return True for transient Ollama stream errors worth retrying once."""
+    if not isinstance(error, OllamaResponseError):
+        return False
+
+    message = str(error).lower()
+    retryable_markers = (
+        "failed to parse json",
+        "invalid character",
+        "unexpected end of json input",
+        "connection reset",
+        "broken pipe",
+        "unexpected eof",
+    )
+    return any(marker in message for marker in retryable_markers)
+
+
 async def ask_ollama_stream(
     system_prompt: str,
     user_prompt: Optional[str] = None,
@@ -182,16 +210,38 @@ async def ask_ollama_stream(
     images: Optional[List[str]] = None,
 ) -> AsyncIterator[str]:
     """Stream assistant text from a LangChain agent while keeping tool calling enabled."""
-    agent = _build_agent(system_prompt)
     user_msg = _build_user_message(user_prompt, images=images)
 
-    async for token, metadata in agent.astream(
-        {"messages": [user_msg]},
-        stream_mode="messages",
-    ):
-        text = _extract_stream_text(token, metadata)
-        if text:
-            yield text
+    for attempt in range(1, _OLLAMA_STREAM_RETRY_ATTEMPTS + 1):
+        agent = _build_agent(system_prompt)
+        yielded_any = False
+
+        try:
+            async for token, metadata in agent.astream(
+                {"messages": [user_msg]},
+                stream_mode="messages",
+            ):
+                text = _extract_stream_text(token, metadata)
+                if text:
+                    yielded_any = True
+                    yield text
+            return
+        except Exception as error:
+            should_retry = (
+                not yielded_any
+                and attempt < _OLLAMA_STREAM_RETRY_ATTEMPTS
+                and _is_retryable_ollama_stream_error(error)
+            )
+            if not should_retry:
+                raise
+
+            logger.warning(
+                "Retrying Ollama stream after transient error on attempt %s/%s: %s",
+                attempt,
+                _OLLAMA_STREAM_RETRY_ATTEMPTS,
+                error,
+            )
+            await asyncio.sleep(_OLLAMA_STREAM_RETRY_DELAY_SEC)
 
 
 async def collect_ollama_stream(

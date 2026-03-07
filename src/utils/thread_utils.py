@@ -3,8 +3,19 @@
 import requests
 from typing import List
 
-from src.config import OLLAMA_BASE_URL, OLLAMA_MODEL, THREAD_COMPRESSION_THRESHOLD
+from src.config import OLLAMA_BASE_URL, OLLAMA_MODEL, THREAD_COMPRESSION_TOKEN_THRESHOLD
 from src.utils.message_utils import strip_mentions
+
+
+def _estimate_thread_tokens(messages: List[dict]) -> int:
+    """Rough token count estimate for a list of messages (approx 3 chars/token for mixed Japanese/English)."""
+    total_chars = sum(len((m.get("text") or "").strip()) for m in messages)
+    return max(0, total_chars // 3)
+
+
+def needs_thread_compression(messages: List[dict]) -> bool:
+    """Return True if the thread is long enough to warrant compression."""
+    return _estimate_thread_tokens(messages) > THREAD_COMPRESSION_TOKEN_THRESHOLD
 
 
 def _compress_thread_messages(messages: List[dict], bot_user_id: str = None) -> str:
@@ -61,15 +72,16 @@ Compressed summary:"""
 
 def build_thread_context(messages: List[dict], bot_user_id: str = None) -> str:
     """Build thread context for LLM, compressing long threads if necessary.
-    
-    For short threads (<=4 messages), all messages are included.
-    For long threads, earlier messages are compressed to fit context window.
+
+    If the estimated token count is within THREAD_COMPRESSION_TOKEN_THRESHOLD,
+    all messages are included as-is.  Otherwise, earlier messages are compressed
+    into a summary to fit the context window.
     """
     if not messages:
         return ""
 
     # Short threads: include all messages
-    if len(messages) <= THREAD_COMPRESSION_THRESHOLD:
+    if not needs_thread_compression(messages):
         lines: List[str] = []
         for m in messages:
             raw = (m.get("text") or "").strip()

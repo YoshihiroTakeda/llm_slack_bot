@@ -26,7 +26,7 @@ from src.utils.message_utils import (
     apply_default_user_message,
     is_bot_event,
 )
-from src.utils.thread_utils import build_thread_context
+from src.utils.thread_utils import build_thread_context, needs_thread_compression
 from src.handlers.arxiv_handler import (
     build_arxiv_context,
     is_only_arxiv_links,
@@ -366,6 +366,8 @@ def _build_app_mention_request(event: dict, *, client, logger) -> LLMRequestCont
     thread_msgs = []
     try:
         thread_msgs = fetch_thread_messages(client, channel, thread_ts)
+        if needs_thread_compression(thread_msgs):
+            _set_loading_status(client, channel=channel, thread_ts=thread_ts, status="Summarizing thread...")
         thread_ctx = build_thread_context(thread_msgs)
     except Exception as e:
         logger.exception("failed to fetch thread messages: %s", e)
@@ -422,6 +424,8 @@ def _build_dm_request(event: dict, *, client, logger) -> LLMRequestContext | Non
             logger.exception("failed to fetch thread messages: %s", e)
             msgs = []
 
+        if needs_thread_compression(msgs):
+            _set_loading_status(client, channel=channel, thread_ts=thread_ts, status="Summarizing thread...")
         thread_ctx = build_thread_context(msgs, bot_user_id=bot_user_id)
         if msgs:
             images = prepare_image_payload(msgs)

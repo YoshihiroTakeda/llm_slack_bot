@@ -3,9 +3,12 @@
 import asyncio
 from unittest.mock import AsyncMock, patch
 
+from ollama import ResponseError
+
 from src.handlers.llm_handler import (
     _build_agent,
     _extract_stream_text,
+    _is_retryable_ollama_stream_error,
     ask_ollama,
     collect_ollama_stream,
 )
@@ -84,6 +87,54 @@ class TestCollectOllamaStream:
         assert result == "no result"
 
 
+class _FakeAgent:
+    def __init__(self, outcomes):
+        self._outcomes = outcomes
+
+    async def astream(self, *args, **kwargs):
+        outcome = self._outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+
+        for token, metadata in outcome:
+            yield token, metadata
+
+
+class TestAskOllamaStream:
+    def test_retries_transient_json_parse_error_before_yielding(self):
+        outcomes = [
+            ResponseError("failed to parse JSON: invalid character 'w' looking for beginning of value", -1),
+            [(_DummyToken(text="hello"), {"langgraph_node": "model"})],
+        ]
+
+        async def run_test():
+            chunks = []
+            with patch("src.handlers.llm_handler._build_agent", side_effect=lambda *_: _FakeAgent(outcomes)), \
+                 patch("src.handlers.llm_handler.asyncio.sleep", new=AsyncMock()):
+                from src.handlers.llm_handler import ask_ollama_stream
+
+                async for chunk in ask_ollama_stream("system", "user"):
+                    chunks.append(chunk)
+            return chunks
+
+        assert asyncio.run(run_test()) == ["hello"]
+
+    def test_does_not_retry_non_retryable_error(self):
+        error = ResponseError("model not found", 404)
+
+        async def run_test():
+            with patch("src.handlers.llm_handler._build_agent", return_value=_FakeAgent([error])):
+                from src.handlers.llm_handler import ask_ollama_stream
+
+                return [chunk async for chunk in ask_ollama_stream("system", "user")]
+
+        try:
+            asyncio.run(run_test())
+            assert False, "Expected ResponseError"
+        except ResponseError as exc:
+            assert exc is error
+
+
 class TestAskOllama:
     """Tests for sync compatibility wrapper."""
 
@@ -106,3 +157,15 @@ class TestBuildAgent:
 
         _, kwargs = mock_create_agent.call_args
         assert kwargs["tools"] == [web_search, arxiv_rag_answer, open_url_context]
+
+
+class TestRetryableOllamaStreamError:
+    def test_detects_json_parse_failure(self):
+        error = ResponseError("failed to parse JSON: invalid character 'w' looking for beginning of value", -1)
+
+        assert _is_retryable_ollama_stream_error(error) is True
+
+    def test_rejects_other_response_errors(self):
+        error = ResponseError("model not found", 404)
+
+        assert _is_retryable_ollama_stream_error(error) is False
