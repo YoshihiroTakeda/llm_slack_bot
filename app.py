@@ -16,6 +16,7 @@ from src.config import (
     FLAG_RE,
     ARXIV_SUMMARY_CHANNELS,
     APP_MENTION_SYSTEM,
+    OLLAMA_TRANSLATION_MODEL,
 )
 from src.utils.message_utils import (
     strip_mentions,
@@ -758,7 +759,7 @@ def on_reaction_added(body, client, logger):
             return
 
         reply_prefix = f":flag-{cc}: ({target_language})\n"
-        reply_suffix = "\n\n_(auto-translation by Ollama)_"
+        reply_suffix = f"\n\n_(auto-translation by {OLLAMA_TRANSLATION_MODEL})_"
         reply_stream = None
         translated_chunks: list[str] = []
 
