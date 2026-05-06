@@ -5,6 +5,8 @@ import io
 import re
 import os
 import tarfile
+import time
+import threading
 import ipaddress
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
@@ -27,7 +29,31 @@ from langchain_core.runnables import RunnableLambda
 
 from ddgs import DDGS
 
-from src.config import OLLAMA_BASE_URL, OLLAMA_MODEL, OLLAMA_EMBEDDING_MODEL
+from src.config import OLLAMA_BASE_URL, OLLAMA_MODEL, OLLAMA_EMBEDDING_MODEL, DDGS_MIN_INTERVAL_SEC
+
+# Minimum interval (seconds) between consecutive DDGS requests to avoid rate limiting
+_DDGS_MIN_INTERVAL_SEC = DDGS_MIN_INTERVAL_SEC
+
+
+class _DDGSRateLimiter:
+    """Ensure a minimum wait between consecutive DDGS calls (thread-safe)."""
+
+    def __init__(self, min_interval: float) -> None:
+        self._min_interval = min_interval
+        self._last_call: float = 0.0
+        self._lock = threading.Lock()
+
+    def wait(self) -> None:
+        with self._lock:
+            now = time.monotonic()
+            elapsed = now - self._last_call
+            wait_sec = self._min_interval - elapsed
+            if wait_sec > 0:
+                time.sleep(wait_sec)
+            self._last_call = time.monotonic()
+
+
+_ddgs_rate_limiter = _DDGSRateLimiter(_DDGS_MIN_INTERVAL_SEC)
 
 # Text processing constants
 MAX_TEXT_CHARS = 60_000
@@ -262,13 +288,20 @@ def web_search(query: str, max_results: int = 5) -> str:
         Formatted string with search results including titles, URLs, and snippets.
     """
     results: List[Dict] = []
-    with DDGS() as ddgs:
-        for r in ddgs.text(query, max_results=max_results):
-            results.append({
-                "title": r.get("title"),
-                "url": r.get("href") or r.get("url"),
-                "snippet": _html_to_text_llm_friendly(r.get("body") or ""),
-            })
+    _ddgs_rate_limiter.wait()
+    try:
+        with DDGS() as ddgs:
+            for r in ddgs.text(query, max_results=max_results):
+                results.append({
+                    "title": r.get("title"),
+                    "url": r.get("href") or r.get("url"),
+                    "snippet": _html_to_text_llm_friendly(r.get("body") or ""),
+                })
+    except Exception as e:
+        return f"Web search failed for query '{query}': {e}. Please answer based on your own knowledge or try again later."
+
+    if not results:
+        return f"No web search results found for query '{query}'. Please answer based on your own knowledge."
 
     # LLMが引用・要約しやすい形に整形（長すぎる JSON を避ける）
     lines = []

@@ -55,6 +55,9 @@ ARXIV_TTL_SEC = 6 * 3600
 ARXIV_MIN_INTERVAL_SEC = float(os.getenv("ARXIV_MIN_INTERVAL_SEC", "3.0"))
 ARXIV_RETRY_ATTEMPTS = int(os.getenv("ARXIV_RETRY_ATTEMPTS", "3"))
 
+# DuckDuckGo search rate limiting
+DDGS_MIN_INTERVAL_SEC = float(os.getenv("DDGS_MIN_INTERVAL_SEC", "5.0"))
+
 # Thread compression threshold (token-based; approx 3 chars/token for mixed Japanese/English)
 THREAD_COMPRESSION_TOKEN_THRESHOLD = int(os.getenv("THREAD_COMPRESSION_TOKEN_THRESHOLD", "40000"))
 THREAD_COMPRESSION_THRESHOLD = THREAD_COMPRESSION_TOKEN_THRESHOLD
