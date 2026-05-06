@@ -33,6 +33,9 @@ def _build_translation_prompt(text: str, target_language: str) -> str:
 - Do NOT use tables.
 - Do NOT use HTML.
 - Output only the message body suitable for a Slack mrkdwn section.
+- Do not translate Japanese names as meanings.
+- Treat them as proper nouns.
+- If uncertain, preserve the original form.
 
 YOU MUST OUTPUT in {target_language}!
 

@@ -79,6 +79,9 @@ PROMPT_RULES = """Rules:
 - Use ASCII math or Unicode symbols instead.
 - Bold MUST be written as *bold*.
 - Using **bold** is an ERROR.
+- Do not translate Japanese names as meanings.
+- Treat them as proper nouns.
+- If uncertain, preserve the original form.
 Strictly forbidden:
 - ** double asterisks **
 """
