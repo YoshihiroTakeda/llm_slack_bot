@@ -52,9 +52,12 @@ ARXIV_ID_RE = re.compile(
 
 # arXiv cache configuration
 ARXIV_TTL_SEC = 6 * 3600
+ARXIV_MIN_INTERVAL_SEC = float(os.getenv("ARXIV_MIN_INTERVAL_SEC", "3.0"))
+ARXIV_RETRY_ATTEMPTS = int(os.getenv("ARXIV_RETRY_ATTEMPTS", "3"))
 
 # Thread compression threshold (token-based; approx 3 chars/token for mixed Japanese/English)
 THREAD_COMPRESSION_TOKEN_THRESHOLD = int(os.getenv("THREAD_COMPRESSION_TOKEN_THRESHOLD", "40000"))
+THREAD_COMPRESSION_THRESHOLD = THREAD_COMPRESSION_TOKEN_THRESHOLD
 
 # Prompt rules for Slack mrkdwn formatting
 PROMPT_RULES = """Rules:

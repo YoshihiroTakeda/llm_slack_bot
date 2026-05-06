@@ -29,6 +29,7 @@ from src.utils.message_utils import (
 )
 from src.utils.thread_utils import build_thread_context, needs_thread_compression
 from src.handlers.arxiv_handler import (
+    ArxivRateLimitError,
     build_arxiv_context,
     is_only_arxiv_links,
 )
@@ -258,6 +259,96 @@ def _build_retry_payload(
     return payload
 
 
+def _build_retry_payload_from_event(kind: str, event: dict) -> dict:
+    """Build retry payload before a full LLM request context exists."""
+    source_ts = event.get("ts")
+    thread_ts = event.get("thread_ts")
+    if kind in {"app_mention", "dm_thread"}:
+        thread_ts = thread_ts or source_ts
+    elif kind == "arxiv_auto":
+        thread_ts = source_ts
+    else:
+        thread_ts = None
+
+    return _build_retry_payload(
+        kind,
+        channel=event.get("channel"),
+        user=event.get("user"),
+        source_ts=source_ts,
+        thread_ts=thread_ts,
+    )
+
+
+def _send_arxiv_temporary_error_message(
+    client,
+    *,
+    channel: str,
+    user: str | None,
+    logger,
+    retry_payload: dict | None = None,
+) -> None:
+    """Send a Slack-visible arXiv temporary failure message with retry button."""
+    if not channel:
+        return
+
+    text = (
+        ":warning: arXiv API が一時的に混み合っているため、論文要旨を取得できませんでした。\n"
+        "少し時間をおいてから、下の *再試行* ボタンを押してください。"
+    )
+
+    blocks = [
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": text,
+            },
+        }
+    ]
+
+    if retry_payload:
+        try:
+            retry_value = json.dumps(retry_payload, ensure_ascii=False, separators=(",", ":"))
+            blocks.append(
+                {
+                    "type": "actions",
+                    "elements": [
+                        {
+                            "type": "button",
+                            "text": {"type": "plain_text", "text": "再試行"},
+                            "action_id": "retry_llm_response",
+                            "value": retry_value,
+                            "style": "primary",
+                        }
+                    ],
+                }
+            )
+        except Exception as e:
+            logger.exception("failed to build arXiv retry payload block: %s", e)
+
+    try:
+        if user:
+            client.chat_postEphemeral(
+                channel=channel,
+                user=user,
+                text=text,
+                blocks=blocks,
+            )
+            return
+
+        post_kwargs = {
+            "channel": channel,
+            "text": text,
+            "blocks": blocks,
+        }
+        thread_ts = retry_payload.get("thread_ts") if retry_payload else None
+        if thread_ts:
+            post_kwargs["thread_ts"] = thread_ts
+        client.chat_postMessage(**post_kwargs)
+    except Exception as post_err:
+        logger.exception("failed to post arXiv temporary error message: %s", post_err)
+
+
 def _delete_ephemeral_retry_message(client, body: dict, logger) -> None:
     """Try to delete clicked ephemeral retry message."""
     response_url = body.get("response_url")
@@ -375,6 +466,8 @@ def _build_app_mention_request(event: dict, *, client, logger) -> LLMRequestCont
 
     try:
         arxiv_ctx = build_arxiv_context(thread_ctx or cleaned, add_abstract=is_only_arxiv)
+    except ArxivRateLimitError:
+        raise
     except Exception:
         arxiv_ctx = ""
 
@@ -707,7 +800,25 @@ def _execute_request(ctx: LLMRequestContext, *, say, client, logger) -> None:
 
 def _process_request(kind: str, event: dict, *, say, client, logger) -> None:
     """Resolve and execute one request."""
-    ctx = _build_request_context(kind, event, client=client, logger=logger)
+    try:
+        ctx = _build_request_context(kind, event, client=client, logger=logger)
+    except ArxivRateLimitError as e:
+        logger.warning("arXiv API rate limited while building %s context: %s", kind, e)
+        retry_payload = _build_retry_payload_from_event(kind, event)
+        _set_loading_status(
+            client,
+            channel=event.get("channel"),
+            thread_ts=retry_payload.get("thread_ts") or event.get("ts"),
+            status="",
+        )
+        _send_arxiv_temporary_error_message(
+            client,
+            channel=event.get("channel"),
+            user=event.get("user"),
+            logger=logger,
+            retry_payload=retry_payload,
+        )
+        return
     if ctx is None:
         return
     _execute_request(ctx, say=say, client=client, logger=logger)
