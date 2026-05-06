@@ -7,9 +7,13 @@ ollama==0.6.1
 readability-lxml==0.8.1
 markdownify==0.13.1
 langchain==1.2.0
+langgraph==1.0.7
+langgraph-prebuilt==1.0.7
+langgraph-checkpoint==4.0.0
 langchain-ollama==1.0.1
 langchain-community==0.4.1
 langchain-classic==1.0.1
+chardet==5.2.0
 faiss-gpu-cu12==1.13.2
 pylatexenc==2.10
 rank-bm25==0.2.2
