@@ -202,6 +202,44 @@ def _is_retryable_ollama_stream_error(error: Exception) -> bool:
     )
     return any(marker in message for marker in retryable_markers)
 
+### Avoiding streaming for retries due to potential JSON parse errors in Ollama streaming responses, which can occur transiently and may be resolved by a simple retry.
+def _build_llm_no_stream() -> ChatOllama:
+    """Build a ChatOllama instance with streaming explicitly disabled."""
+    return ChatOllama(
+        model=OLLAMA_MODEL,
+        base_url=OLLAMA_BASE_URL,
+        temperature=0.2,
+        top_p=0.95,
+        top_k=20,
+        min_p=0.0,
+        presence_penalty=0.0,
+        repetition_penalty=1.0,
+        validate_model_on_init=False,
+        disable_streaming=True,
+    )
+
+
+def _build_agent_no_stream(system_prompt: str):
+    """Build LangChain agent with streaming disabled."""
+    return create_agent(
+        model=_build_llm_no_stream(),
+        tools=[web_search, arxiv_rag_answer, open_url_context],
+        system_prompt=system_prompt,
+    )
+
+
+async def _ask_ollama_no_stream(
+    system_prompt: str,
+    user_prompt: Optional[str] = None,
+    *,
+    images: Optional[List[str]] = None,
+) -> str:
+    """Invoke the LangChain agent without streaming as a fallback."""
+    user_msg = _build_user_message(user_prompt, images=images)
+    agent = _build_agent_no_stream(system_prompt)
+    result = agent.invoke({"messages": [user_msg]})
+    return extract_final_text(result)
+
 
 async def ask_ollama_stream(
     system_prompt: str,
@@ -209,8 +247,13 @@ async def ask_ollama_stream(
     *,
     images: Optional[List[str]] = None,
 ) -> AsyncIterator[str]:
-    """Stream assistant text from a LangChain agent while keeping tool calling enabled."""
+    """Stream assistant text from a LangChain agent while keeping tool calling enabled.
+
+    If all stream retry attempts fail with a transient Ollama JSON parse error,
+    automatically falls back to non-streaming ainvoke.
+    """
     user_msg = _build_user_message(user_prompt, images=images)
+    last_stream_error: Optional[Exception] = None
 
     for attempt in range(1, _OLLAMA_STREAM_RETRY_ATTEMPTS + 1):
         agent = _build_agent(system_prompt)
@@ -227,21 +270,30 @@ async def ask_ollama_stream(
                     yield text
             return
         except Exception as error:
-            should_retry = (
-                not yielded_any
-                and attempt < _OLLAMA_STREAM_RETRY_ATTEMPTS
-                and _is_retryable_ollama_stream_error(error)
-            )
-            if not should_retry:
-                raise
+            if _is_retryable_ollama_stream_error(error) and not yielded_any:
+                last_stream_error = error
+                if attempt < _OLLAMA_STREAM_RETRY_ATTEMPTS:
+                    logger.warning(
+                        "Retrying Ollama stream after transient error on attempt %s/%s: %s",
+                        attempt,
+                        _OLLAMA_STREAM_RETRY_ATTEMPTS,
+                        error,
+                    )
+                    await asyncio.sleep(_OLLAMA_STREAM_RETRY_DELAY_SEC)
+                    continue
+                # All retries exhausted — fall back to non-streaming
+                break
+            raise
 
-            logger.warning(
-                "Retrying Ollama stream after transient error on attempt %s/%s: %s",
-                attempt,
-                _OLLAMA_STREAM_RETRY_ATTEMPTS,
-                error,
-            )
-            await asyncio.sleep(_OLLAMA_STREAM_RETRY_DELAY_SEC)
+    # Fallback: non-streaming invoke
+    logger.warning(
+        "Falling back to non-streaming Ollama invoke after %s stream attempt(s): %s",
+        _OLLAMA_STREAM_RETRY_ATTEMPTS,
+        last_stream_error,
+    )
+    text = await _ask_ollama_no_stream(system_prompt, user_prompt, images=images)
+    if text:
+        yield text
 
 
 async def collect_ollama_stream(
